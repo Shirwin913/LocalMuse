@@ -1,7 +1,7 @@
 // Personal preferences that should follow the user to any browser on this computer.
 // Device-specific state (microphone choice, open drawers, active conversation,
 // notification opt-in) deliberately stays in each browser's localStorage.
-const KEYS=['chat-appearance-v1','chat-speech-v1','video-settings-v1','music-model-v1','avatar-motion-v1','local-avatar-v1','robot-pause','robot-stt-quality','robot-output-voice'];
+const KEYS=['chat-appearance-v1','chat-speech-v1','video-settings-v1','music-model-v1','avatar-motion-v1','local-avatar-v1','robot-pause','robot-stt-quality','robot-output-voice','ui-theme-v1','chat-intent-hint-v1'];
 const MAX_VALUE=65536;
 module.exports=(app,db)=>{
  db.exec('CREATE TABLE IF NOT EXISTS user_preferences(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT, updated INTEGER NOT NULL, PRIMARY KEY(owner,key))');

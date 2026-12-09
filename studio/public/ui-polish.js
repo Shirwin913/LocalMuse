@@ -97,6 +97,8 @@
   try{
    const response=await fetch('/api/studio?view=tasks&page=0');if(!response.ok)return;
    const data=await response.json();let running=0;
+   // Shared with the v2 shell so the task list is fetched once per tick, not twice.
+   window.dispatchEvent(new CustomEvent('localmuse:tasks',{detail:data}));
    for(const item of data.items||[]){
     const before=known.get(item.id);known.set(item.id,item.status);
     if(['queued','running','submitting'].includes(item.status))running++;
