@@ -1,0 +1,13 @@
+# Store and check out text files with LF so Git stops warning about LF/CRLF conversion.
+* text=auto eol=lf
+
+# cmd.exe can misread LF-only batch files (labels, goto), so keep these CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets: never convert or diff as text.
+*.vrm binary
+*.wasm binary
+*.tflite binary
+*.safetensors binary
+*.gguf binary
