@@ -1,4 +1,9 @@
 """Launch the full original UI with a llama.cpp protocol adapter; no Ollama process."""
+import sys
+# Checked before anything else is imported: on an older interpreter the model catalog
+# crashes inside the bridge and the page only reports "聊天模型未連線".
+if sys.version_info<(3,12):
+    raise SystemExit('LocalMuse 需要 Python 3.12，目前執行的是 Python '+sys.version.split()[0]+'：\n  '+sys.executable+'\n請讓 python 指向已安裝 CUDA PyTorch 的 Python 3.12（例如 anaconda3），或直接用它執行 studio_launcher.py。')
 import argparse, json, os, sys, socket, subprocess, threading, time, urllib.request, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path

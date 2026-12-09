@@ -37,11 +37,23 @@ require('./webcam-analysis')(app, upload, history, OLLAMA_URL);
 require('./robot-routes')(app, upload, history, OLLAMA_URL);
 require('./preferences-routes')(app, history.db);
 
+// The bridge answers /api/tags from the catalog without loading a model, so a few seconds
+// is plenty; without a limit a stuck bridge would leave the page waiting forever.
+const TAGS_TIMEOUT_MS = 8000;
+async function fetchTags() {
+  let response;
+  try {
+    response = await fetch(`${OLLAMA_URL}/api/tags`, { signal: AbortSignal.timeout(TAGS_TIMEOUT_MS) });
+  } catch (err) {
+    throw new Error(err.name === 'TimeoutError' ? `模型服務 ${TAGS_TIMEOUT_MS / 1000} 秒內沒有回應` : err.message);
+  }
+  if (!response.ok) throw new Error(`模型服務回傳 HTTP ${response.status}`);
+  return response.json();
+}
+
 app.get('/api/health', async (req, res) => {
   try {
-    const r = await fetch(`${OLLAMA_URL}/api/tags`);
-    if (!r.ok) throw new Error(`llama.cpp HTTP ${r.status}`);
-    const data = await r.json();
+    const data = await fetchTags();
     res.json({ ok: true, ollama: true, models: data.models || [] });
   } catch (err) {
     res.status(500).json({ ok: false, message: '無法連線到 llama.cpp，請確認 llama.cpp 已啟動。', error: err.message });
@@ -50,8 +62,7 @@ app.get('/api/health', async (req, res) => {
 
 app.get('/api/models', async (req, res) => {
   try {
-    const response = await fetch(OLLAMA_URL+'/api/tags');
-    const data = await response.json();
+    const data = await fetchTags();
 
     const models = (data.models || []).map((model) => ({
       name: model.name,
