@@ -77,7 +77,7 @@
   {icon:'🎵',title:'做一段音樂',desc:'描述曲風和氣氛，約 1–2 分鐘',key:'music',prompt:'輕鬆的 lo-fi 鋼琴純音樂，柔和的鼓點，適合讀書'},
   {icon:'🎬',title:'做一支短片',desc:'描述場景和動作，約 4 分鐘',key:'video',prompt:'一艘紙船漂在平靜的池塘上，微風吹起漣漪，鏡頭緩慢推近'},
   {icon:'💬',title:'問問題',desc:'規劃、寫作、整理重點都可以',key:'chat',prompt:'幫我規劃一個週末的台北一日遊，預算 2000 元'},
-  {icon:'📎',title:'看圖或讀文件',desc:'附上圖片、PDF 或 Word 再提問',key:'chat',attach:true,prompt:'請幫我整理這份檔案的重點。'},
+  {icon:'📎',title:'看圖或讀文件',desc:'附上圖片、PDF、Word 或 log 再提問',key:'chat',attach:true,prompt:'請幫我整理這份檔案的重點。'},
  ];
  const panel=document.createElement('section');panel.className='quick-start';panel.setAttribute('aria-label','快速開始');
  const heading=document.createElement('h2');heading.textContent='今天想做什麼？';

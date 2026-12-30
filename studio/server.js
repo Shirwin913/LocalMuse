@@ -13,6 +13,7 @@ const multer = require('multer');
 const pdfParseModule = require('pdf-parse');
 const pdfParse = pdfParseModule.default || pdfParseModule;
 const mammoth = require('mammoth');
+const logReader = require('./log-reader');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -80,6 +81,17 @@ app.get('/api/models', async (req, res) => {
   }
 });
 
+// Follow-up questions search the uploaded log again instead of relying on the first excerpt.
+function openLog(conversation, userText) {
+  if (/^\s*(?:謝謝|感謝|多謝|好的?|了解|知道了|ok|thanks?)[\s\S]{0,4}$/i.test(userText)) return null;
+  const row = history.db.prepare('SELECT id,filename,attachment FROM messages WHERE conversation=? AND attachment IS NOT NULL ORDER BY id DESC LIMIT 1').get(conversation);
+  if (!row) return null;
+  const buffer = Buffer.from(row.attachment);
+  if (!logReader.isLogFile(row.filename, buffer)) return null;
+  const earlier = history.db.prepare("SELECT content FROM messages WHERE conversation=? AND role='user' AND id>=? ORDER BY id DESC").all(conversation, row.id).map(m => m.content);
+  return { file: { name: row.filename, buffer }, questions: [userText, ...earlier] };
+}
+
 async function describeChatImage(images, question) {
   let ocrText='';
   try {ocrText=(await Promise.all(images.map(image=>require('./image-ocr')(Buffer.from(image,'base64'))))).join('\n');}catch(e){console.warn('OCR unavailable:',e.message);}
@@ -113,9 +125,17 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
     }
     let messages = [{role:'system',content:history.systemPrompt(conversationId)+' 目前是純文字聊天端點，你沒有執行音樂、圖片或影片生成的工具。不能聲稱正在生成、已生成完成、已建立檔案或提供不存在的播放器與連結。使用者要求實際生成音樂時，請說明要切換頁面的「音樂生成」模式，填入風格與歌詞並按「生成音樂」。你可以協助撰寫內容，但過去對話裡的生成成功說法不代表真的執行過。 圖片描述是視覺模型提供的參考資料，可能不完整；如有 OCR 文字，請優先使用它直接回答問題，忽略歷史回覆中與 OCR 矛盾的描述。請根據資料回答，不要聲稱自己直接看到了圖片，不確定的細節請說明。'}, ...previous, {role:'user',content:userText}];
 
-    let fileText = '';
+    const log = req.file
+      ? logReader.isLogFile(req.file.originalname, req.file.buffer) && { file: { name: req.file.originalname, buffer: req.file.buffer }, questions: [userText] }
+      : openLog(id, userText);
+    let logResult = null, savedContext = null;
 
-    if (req.file) {
+    if (log) {
+      logResult = logReader.buildPrompt(log.file, log.questions);
+      // Excerpts are rebuilt for every question, so only the question itself goes into the history.
+      savedContext = { role: 'user', content: req.file ? `${userText}\n（附件是 log 檔：${log.file.name}）` : userText };
+      messages = [messages[0], ...logReader.trimHistory(previous), { role: 'user', content: logResult.prompt }];
+    } else if (req.file) {
       const fileName = req.file.originalname;
       const mimeType = req.file.mimetype;
 
@@ -136,7 +156,7 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
           mimeType === 'text/plain' ||
           fileName.toLowerCase().endsWith('.txt')
         ) {
-          fileText = req.file.buffer.toString('utf8');
+          fileText = logReader.decodeText(req.file.buffer).text;
 
         } else if (
           mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
@@ -149,7 +169,7 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
 
         } else {
           return res.status(400).json({
-            error: '目前只支援 PDF、TXT、DOCX、圖片'
+            error: '目前只支援 PDF、TXT、DOCX、LOG、圖片'
           });
         }
 
@@ -174,7 +194,7 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
         model,
         messages,
         stream: false,
-        options: { num_ctx: 8192, num_predict: 2048 },
+        options: { num_ctx: 8192, num_predict: logResult ? 1200 : 2048 },
         ...(model.toLowerCase().includes('qwythos') ? { think: false } : {})
       })
     });
@@ -203,7 +223,8 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
       console.warn('llama.cpp answer truncated', {model, reason:data.done_reason, promptEval:data.prompt_eval_count, evalCount:data.eval_count});
       reply += '\n\n【回覆因長度限制而中斷】可請我繼續回答；若仍中斷，請開啟新對話並附上必要背景。';
     }
-    history.save(conversationId, model, userText, messages[messages.length-1], req.file, reply);
+    if (logResult) reply += '\n\n' + logResult.footer;
+    history.save(conversationId, model, userText, savedContext || messages[messages.length-1], req.file, reply);
     res.json({ reply });
   } catch (err) {
       console.error(err);

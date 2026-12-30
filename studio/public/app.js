@@ -170,7 +170,8 @@ sidebar.innerHTML = '<h2>我的對話</h2><button type="button" id="newConversat
 document.querySelector('.app').prepend(sidebar);
 clearBtn.textContent = '新增對話';
 clearBtn.hidden = true;
-fileInput.accept = '.pdf,.txt,.docx,image/*';
+// Rolled logs end in .0, .1 …; the picker hides extensions that are not listed.
+fileInput.accept = '.pdf,.txt,.docx,.log,.0,.1,.2,.3,.4,.5,.6,.7,.8,.9,image/*';
 async function api(url, options) {
   const res = await fetch(url, options);
   const data = await res.json();
