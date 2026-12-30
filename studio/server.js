@@ -14,6 +14,7 @@ const pdfParseModule = require('pdf-parse');
 const pdfParse = pdfParseModule.default || pdfParseModule;
 const mammoth = require('mammoth');
 const logReader = require('./log-reader');
+const contextBudget = require('./context-budget');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -128,6 +129,8 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
     const log = req.file
       ? logReader.isLogFile(req.file.originalname, req.file.buffer) && { file: { name: req.file.originalname, buffer: req.file.buffer }, questions: [userText] }
       : openLog(id, userText);
+    // Only last.text may be shortened when a request is too long for the model.
+    let last = { text: userText }, readingFile = false;
     let logResult = null, savedContext = null;
 
     if (log) {
@@ -135,6 +138,7 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
       // Excerpts are rebuilt for every question, so only the question itself goes into the history.
       savedContext = { role: 'user', content: req.file ? `${userText}\n（附件是 log 檔：${log.file.name}）` : userText };
       messages = [messages[0], ...logReader.trimHistory(previous), { role: 'user', content: logResult.prompt }];
+      last = { text: logResult.prompt };
     } else if (req.file) {
       const fileName = req.file.originalname;
       const mimeType = req.file.mimetype;
@@ -142,13 +146,15 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
       const isImage = mimeType.startsWith('image/');
 
       if (isImage) {
-          messages[messages.length-1]={role:'user',content:await describeChatImage([req.file.buffer.toString('base64')],userText)};
+          last = { text: await describeChatImage([req.file.buffer.toString('base64')],userText) };
       } else {
         let fileText = '';
 
         if (mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf')) {
           console.log('收到 PDF：', fileName);
-          const pdfData = await pdfParse(req.file.buffer);
+          // pdf.js reads the whole underlying ArrayBuffer, but Node keeps small uploads in a
+          // shared pool, so a small PDF must be copied into a buffer of its own first.
+          const pdfData = await pdfParse(new Uint8Array(req.file.buffer));
           console.log('PDF 解析成功');
           fileText = pdfData.text;
 
@@ -173,36 +179,44 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
           });
         }
 
-        fileText = fileText.slice(0, 12000);
-
-        messages[messages.length - 1] = {
-          role: 'user',
-          content:
-            userText + `\n我上傳了一個檔案：${fileName}\n\n` +
-            `以下是檔案內容：\n\n${fileText}\n\n` +
-            `請你直接閱讀並整理這份檔案的重點，不要反問我要問什麼。`
+        readingFile = true;
+        last = {
+          before: userText + `\n我上傳了一個檔案：${fileName}\n\n以下是檔案內容：\n\n`,
+          text: fileText,
+          after: `\n\n請你直接閱讀並整理這份檔案的重點，不要反問我要問什麼。`
         };
       }
     }
 
-    const response = await fetch(OLLAMA_URL+'/api/chat', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        stream: false,
-        options: { num_ctx: 8192, num_predict: logResult ? 1200 : 2048 },
-        ...(model.toLowerCase().includes('qwythos') ? { think: false } : {})
-      })
-    });
+    const system = messages[0].content, past = messages.slice(1, -1);
+    let budget = contextBudget.PROMPT_TOKENS, fitted, response, data;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      fitted = contextBudget.fitMessages({ system, history: past, last }, budget);
+      messages = fitted.messages;
+      response = await fetch(OLLAMA_URL+'/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: false,
+          options: { num_ctx: 8192, num_predict: logResult ? 1200 : 2048 },
+          ...(model.toLowerCase().includes('qwythos') ? { think: false } : {})
+        })
+      });
 
-    const data = await response.json();
+      data = await response.json();
+      // The size is an estimate; if the model still refuses it, shorten by the real size and retry.
+      const actual = response.ok ? 0 : contextBudget.overflowTokens(data);
+      if (!actual) break;
+      budget = contextBudget.smallerBudget(budget, actual);
+    }
 
     if (!response.ok) {
       console.log('llama.cpp error:', data);
+      if (contextBudget.overflowTokens(data)) throw new Error('內容太長，超過這個模型能讀的長度。請縮短內容，或開啟新對話後再試。');
 
       return res.status(500).json({
         error: 'llama.cpp 回覆失敗',
@@ -224,6 +238,12 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
       reply += '\n\n【回覆因長度限制而中斷】可請我繼續回答；若仍中斷，請開啟新對話並附上必要背景。';
     }
     if (logResult) reply += '\n\n' + logResult.footer;
+    else if (fitted.clipped) {
+      const n = value => value.toLocaleString('en-US'), percent = Math.max(1, Math.floor(fitted.readChars / fitted.totalChars * 100));
+      reply += readingFile
+        ? `\n\n📄 這份檔案共 ${n(fitted.totalChars)} 字，超過模型一次能讀的長度，這次只讀到前面 ${n(fitted.readChars)} 字（約 ${percent}%）。想問後面的內容，請把那一段另存成較短的檔案再上傳。`
+        : `\n\n（這則訊息太長，模型只讀到前面 ${n(fitted.readChars)} 字，約 ${percent}%。）`;
+    }
     history.save(conversationId, model, userText, savedContext || messages[messages.length-1], req.file, reply);
     res.json({ reply });
   } catch (err) {

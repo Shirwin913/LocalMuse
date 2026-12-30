@@ -89,7 +89,8 @@
   card.querySelector('.qs-icon').textContent=example.icon;card.querySelector('.qs-title').textContent=example.title;card.querySelector('.qs-desc').textContent=example.desc;
   card.onclick=()=>{
    if(busyUI)return;
-   choose(example.key);input.value=example.prompt;input.dispatchEvent(new Event('input',{bubbles:true}));
+   // Fill the text first: switching to a creation mode hands the current input to the 創作 page.
+   input.value=example.prompt;choose(example.key);input.dispatchEvent(new Event('input',{bubbles:true}));
    const end=input.value.length;input.focus();input.setSelectionRange(end,end);
    if(example.attach)fileInput.click();
   };
