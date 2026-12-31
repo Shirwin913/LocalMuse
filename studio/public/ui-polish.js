@@ -82,6 +82,7 @@
 
  const labels={'text-image':'圖片','image-edit':'圖片','video':'影片','text-video':'影片','music':'音樂'};
  function notify(item){
+  if(item.error==='已停止生成')return; // The user stopped it; nothing to announce.
   const ok=item.status==='done';const kind=labels[item.mode]||'作品';
   doneFlash=ok?'✓':'⚠';if(document.hidden)title();else doneFlash='';
   if(!document.hidden||!store.get()||!supported||Notification.permission!=='granted')return;

@@ -181,7 +181,7 @@
  function updateSubmit(){
   const running=state.job&&!['done','error'].includes(state.job.status);
   submit.textContent=running?'生成中…':'生成'+LABEL[state.kind];submit.disabled=!!running;
-  submitNote.textContent=running?'完成後會顯示在右邊，期間可以切去聊天':'按下後約 '+formatSeconds(estimate())+'完成，期間可以切去聊天';
+  submitNote.textContent=running?'完成後會顯示在作品區，這段時間不能聊天':'按下後約 '+formatSeconds(estimate())+'完成，這段時間不能聊天';
  }
  function addStyle(word){const value=prompt.value.trim();if(value.includes(word))return;prompt.value=value?value.replace(/[，,。\s]+$/,'')+'，'+word:word;prompt.focus();}
 
@@ -250,7 +250,7 @@
   const data=await response.json().catch(()=>({}));
   if(!response.ok)throw Error(response.status===409?'已經有一項作品在生成中，完成後再試；可到作品庫查看進度':data.error||'送出失敗');
   state.lastForm=built;
-  state.job={id:data.id,status:'queued',kind:state.kind,prompt:built.body.get('text'),meta:built.meta,started:Date.now(),conversation:built.body.get('conversationId')};
+  state.job={id:data.id,status:'queued',kind:state.kind,mode:built.body.get('mode'),prompt:built.body.get('text'),meta:built.meta,started:Date.now(),conversation:built.body.get('conversationId')};
   renderRunning();updateSubmit();poll();LM.refreshStatus?.();
  }
  form.addEventListener('submit',async event=>{
@@ -260,7 +260,12 @@
   catch(error){note(error.message||String(error),'error');updateSubmit();}
  });
  async function regenerate(){
-  if(!state.lastForm)return;const body=new FormData();
+  if(!state.lastForm){
+   // After a page reload only the recipe saved on the server is left.
+   const job=state.job;if(!job||!await openRecipe(job.id,{mode:job.mode,prompt:job.prompt}))return;
+   state.seed='';renderAdvanced();note('');form.requestSubmit();return;
+  }
+  const body=new FormData();
   for(const [key,value] of state.lastForm.body.entries())if(key!=='seed')body.append(key,value);
   try{await send({body,meta:state.lastForm.meta});}catch(error){showResultError(error.message);}
  }
@@ -289,23 +294,39 @@
  function failed(job){
   LM.refreshStatus?.();
   updateSubmit();
-    result.replaceChildren(el('div',{class:'lm-result-body'},el('h2',{class:'lm-h2',text:'這次沒有完成'}),el('p',{class:'lm-notice',text:errorText(job.error)}),
+  if(job.error==='已停止生成'){
+   result.replaceChildren(el('div',{class:'lm-result-body'},el('h2',{class:'lm-h2',text:'已停止生成'}),el('p',{class:'lm-help',text:'這次的進度沒有保留。'}),
+    el('div',{class:'lm-actions'},el('button',{type:'button',class:'lm-button lm-button-primary',onClick:regenerate},'重新生成'))));
+   return;
+  }
+  result.replaceChildren(el('div',{class:'lm-result-body'},el('h2',{class:'lm-h2',text:'這次沒有完成'}),el('p',{class:'lm-notice',text:errorText(job.error)}),
    el('div',{class:'lm-actions'},el('button',{type:'button',class:'lm-button lm-button-primary',onClick:regenerate},'再試一次'),el('a',{class:'lm-button',href:'#/settings',text:'查看系統狀態'}))));
   result.querySelector('.lm-notice').dataset.tone='error';
   notify('LocalMuse：生成沒有完成',job.prompt.slice(0,60));
  }
  function showResultError(text){note(text,'error');}
+ // The card is built once per job and then only updated, so the stop button stays clickable
+ // while the progress refreshes every two seconds.
+ let runningCard=null;
+ function buildRunning(job){
+  const bar=el('progress',{max:'100'}),status=el('span',{class:'lm-help'});
+  const stop=el('button',{type:'button',class:'lm-button'},'停止生成');
+  stop.onclick=async()=>{try{if(await LM.stopJob(job.id,stop))poll();}catch(error){note(error.message,'error');poll();}};
+  const card=el('div',{class:'lm-running'},
+   el('div',{class:'lm-running-art'},icon(job.kind,40)),
+   el('div',{class:'lm-result-body'},el('h2',{class:'lm-h2',text:'正在生成'+LABEL[job.kind]}),el('p',{class:'lm-prompt-text',text:job.prompt}),bar,status,
+    el('span',{class:'lm-help',text:'可以先去看作品庫或關掉這頁，完成後會收進作品庫。顯示卡忙碌中，要等它完成才能聊天。'}),
+    el('div',{class:'lm-actions'},stop)));
+  runningCard={id:job.id,card,bar,status};result.replaceChildren(card);
+ }
  function renderRunning(){
   const job=state.job,p=job.progress,percent=p&&p.max?Math.min(100,Math.round(p.value/p.max*100)):null;
   const elapsed=(Date.now()-job.started)/1000,total=estimate();
   const remain=percent!=null&&percent>3?elapsed*(100-percent)/percent:Math.max(5,total-elapsed);
   const stage=p?.stage?String(p.stage):job.status==='queued'||job.status==='submitting'?'準備模型中':'生成中';
-  const bar=el('progress',{max:'100'});if(percent!=null)bar.value=percent;
-  result.replaceChildren(el('div',{class:'lm-running'},
-   el('div',{class:'lm-running-art'},icon(job.kind,40)),
-   el('div',{class:'lm-result-body'},el('h2',{class:'lm-h2',text:'正在生成'+LABEL[job.kind]}),el('p',{class:'lm-prompt-text',text:job.prompt}),bar,
-    el('span',{class:'lm-help',text:stage+(p&&p.max?' · 第 '+p.value+' / '+p.max+' 步':'')+' · 約剩 '+formatSeconds(remain)}),
-    el('span',{class:'lm-help',text:'可以先切去聊天或關掉這頁，完成後會出現在作品庫。'}))));
+  if(runningCard?.id!==job.id||!runningCard.card.isConnected)buildRunning(job);
+  if(percent!=null)runningCard.bar.value=percent;else runningCard.bar.removeAttribute('value');
+  runningCard.status.textContent=stage+(p&&p.max?' · 第 '+p.value+' / '+p.max+' 步':'')+' · 約剩 '+formatSeconds(remain);
  }
 
  // ---------- Result card ----------
@@ -370,7 +391,7 @@
    const running=(data.items||[]).find(i=>['queued','running','submitting'].includes(i.status));
    if(running&&!state.job){
     const kind=MODE_KIND[running.mode]||'image';
-    state.job={id:running.id,status:running.status,kind,prompt:running.prompt||running.title||'',meta:LABEL[kind],started:running.created||Date.now(),conversation:running.conversation};
+    state.job={id:running.id,status:running.status,kind,mode:running.mode,prompt:running.prompt||running.title||'',meta:LABEL[kind],started:running.created||Date.now(),conversation:running.conversation};
     renderRunning();updateSubmit();poll();return;
    }
   }catch{}
@@ -388,10 +409,11 @@
   saveDraft();render();LM.go('create');
   setTimeout(()=>{prompt.focus();prompt.setSelectionRange(prompt.value.length,prompt.value.length);},50);
  }
+ // Resolves to true only when the complete original settings were restored.
  async function openRecipe(id,fallback){
   let data=null;
   try{const response=await fetch('/api/generation-recipes/'+encodeURIComponent(id));if(response.ok)data=await response.json();}catch{}
-  if(!data){if(fallback){await open({settings:{mode:fallback.mode},prompt:fallback.prompt});note('找不到完整的原始設定，已帶入提示詞與類型；請確認其他設定。');}return;}
+  if(!data){if(fallback){await open({settings:{mode:fallback.mode},prompt:fallback.prompt});note('找不到完整的原始設定，已帶入提示詞與類型；請確認其他設定。');}return false;}
   const kind=MODE_KIND[data.mode]||'image';state.kind=kind;clearRef();
   prompt.value=data.prompt||'';state.seed=data.seed!=null?String(data.seed):'';
   const ratio=RATIO_FROM_VALUE[data.ratio];if(ratio&&kind!=='music')state.ratio[kind]=ratio;
@@ -404,12 +426,17 @@
   if(kind==='music'){state.musicModel=data.musicModel||'heartmula';state.duration=Number(data.duration)||60;state.ending=data.musicEnding||'none';state.lyrics=data.lyrics||'';lyricsBlock.replaceChildren();}
   const refInfo=(data.references||[])[0];
   LM.go('create');render();
-  if(refInfo&&kind!=='music'){try{setRef(await fileFromMessage(refInfo.id,refInfo.name));}catch(error){note('原本的參考圖讀取失敗：'+error.message,'error');}}
+  if(refInfo&&kind!=='music'){try{setRef(await fileFromMessage(refInfo.id,refInfo.name));}catch(error){note('原本的參考圖讀取失敗：'+error.message,'error');return false;}}
   if(state.seed){advanced.open=true;renderAdvanced();}
   note('已帶入原本的設定與種子。按「生成」就能用同樣設定再做一次。','ok');
-  prompt.focus();
+  prompt.focus();return true;
  }
  window.LocalMuseCreate={open,openRecipe,setKind};
+ addEventListener('localmuse:work-deleted',event=>{
+  const id=event.detail;if(state.job?.id===id)state.job=null;
+  if(state.last?.id===id)state.last=null;else if(state.last||state.job)return;
+  result.replaceChildren(emptyResult());
+ });
 
  LM.registerView('create',page,()=>{loadRecent();if(!state.job||['done','error'].includes(state.job.status))resume();});
  async function boot(){

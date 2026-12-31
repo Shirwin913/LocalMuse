@@ -4,10 +4,10 @@
  const RULES=[
   {test:/os error 1455|分頁檔太小|paging file is too small/i,
    title:'Windows 虛擬記憶體（分頁檔）不足',
-   hint:'載入模型時記憶體不夠。請先到「更多 → 資源監控」釋放已載入的模型、關閉其他大型程式後重試；若常發生，請加大 Windows 分頁檔大小。'},
+   hint:'載入模型時記憶體不夠。請先到「設定 › 模型與系統」按「釋放聊天模型」、關閉其他大型程式後重試；若常發生，請加大 Windows 分頁檔大小。'},
   {test:/CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|cudaErrorMemoryAllocation|out of memory on device|顯示卡記憶體不足/i,
    title:'顯示卡記憶體不足',
-   hint:'請縮短長度、降低解析度或畫質，或先到「更多 → 資源監控」釋放聊天模型後重試。'},
+   hint:'請縮短長度、降低解析度或畫質，或先到「設定 › 模型與系統」按「釋放聊天模型」後重試。'},
   {test:/MemoryError|Unable to allocate|std::bad_alloc|系統記憶體不足/i,
    title:'系統記憶體不足',
    hint:'請關閉其他大型程式，或縮短長度、降低解析度後重試。'},
@@ -19,7 +19,7 @@
    hint:'請關閉後重新執行 start.bat，等狀態顯示「已就緒」再重試。'},
   {test:/FileNotFoundError|No such file or directory|找不到(模型|檔案)|model.{0,20}not found/i,
    title:'找不到需要的模型或檔案',
-   hint:'模型可能還沒安裝完整。請到「更多 → 本機模型」確認狀態，必要時重新執行對應的安裝程式。'},
+   hint:'模型可能還沒安裝完整。請到「設定 › 模型與系統」按「查看與管理模型」確認狀態，必要時重新執行對應的安裝程式。'},
   {test:/ModuleNotFoundError|ImportError|DLL load failed/i,
    title:'生成環境缺少元件',
    hint:'請重新執行 tools 資料夾內對應的安裝程式（例如 setup-generation.bat）。'}

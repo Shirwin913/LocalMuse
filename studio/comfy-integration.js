@@ -36,6 +36,8 @@ module.exports=(app,upload,history)=>{
  const pending=()=>db.prepare("SELECT * FROM video_jobs WHERE status IN ('submitting','queued','running')").all();
  const progress=require('./comfy-progress')(base,db);
  let checking=false,submitting=false;
+ const STOPPED='已停止生成',stopped=new Set(); // Jobs stopped before the engine had accepted them.
+ const isActive=id=>Boolean(db.prepare("SELECT id FROM video_jobs WHERE id=? AND status IN ('submitting','queued','running')").get(id));
  async function poll(){if(checking)return;checking=true;try{progress.sync(pending());for(const job of pending()){
   if(!job.prompt_id)continue;
   try{
@@ -46,7 +48,7 @@ module.exports=(app,upload,history)=>{
     const isMusic=job.mode==='music',isImage=['text-image','image-edit'].includes(job.mode);const file=files.find(f=>(isMusic?/\.(mp3|wav|flac|ogg)$/i:isImage?/\.(png|jpe?g|webp)$/i:/\.(mp4|webm)$/i).test(f.filename));if(!file)throw Error('流程完成但沒有找到輸出檔案');
     const r=await request('/view?'+new URLSearchParams({filename:file.filename,subfolder:file.subfolder||'',type:file.type||'output'}));
     const buffer=Buffer.from(await r.arrayBuffer());
-    if(!db.prepare('SELECT id FROM video_jobs WHERE id=?').get(job.id))continue;
+    if(!isActive(job.id))continue; // Stopped or deleted while the file was being read.
     retention.capture(job,files);
     db.exec('BEGIN');try{
      const content=isMusic?'音樂已生成完成。':job.mode==='image-edit'?'圖片編輯已完成。':isImage?'圖片已生成完成。':'影片已生成完成。';
@@ -58,9 +60,10 @@ module.exports=(app,upload,history)=>{
    }else{
     const q=await json('/queue');const running=q.queue_running.some(x=>x[1]===job.prompt_id), queued=q.queue_pending.some(x=>x[1]===job.prompt_id);
     if(!running&&!queued)throw Error('獨立生成引擎 找不到此任務，可能已重啟或清除紀錄；請重新生成。');
-    db.prepare('UPDATE video_jobs SET status=?,error=? WHERE id=?').run(running?'running':'queued','',job.id);
+    if(isActive(job.id))db.prepare('UPDATE video_jobs SET status=?,error=? WHERE id=?').run(running?'running':'queued','',job.id);
    }
   }catch(e){
+   if(!isActive(job.id))continue;
    const offline=e instanceof TypeError||e.name==='TimeoutError';
    db.prepare('UPDATE video_jobs SET status=?,error=? WHERE id=?').run(offline?job.status:'error',offline?'等待 獨立生成引擎 恢復連線':e.message,job.id);
   }
@@ -131,6 +134,7 @@ module.exports=(app,upload,history)=>{
    if(!ratios.includes(ratio)||![.2,.3,.5,.7,1].includes(megapixels))return res.status(400).json({error:'不支援的影片比例或解析度'});
    history.begin(req.body.conversationId,req.user.id);locked=req.body.conversationId;submitting=true;
    id=randomUUID();db.prepare('INSERT INTO video_jobs(id,conversation,status,created,mode) VALUES(?,?,?,?,?)').run(id,locked,'submitting',Date.now(),mode);
+   const checkStopped=()=>{if(stopped.has(id))throw Error(STOPPED);};
    let recipe,savedSettings;
    if(req.body.recipeId){
     const saved=db.prepare('SELECT r.* FROM generation_recipes r JOIN video_jobs j ON j.id=r.job_id JOIN conversations c ON c.id=j.conversation WHERE r.job_id=? AND c.owner=?').get(req.body.recipeId,req.user.id);
@@ -230,8 +234,10 @@ module.exports=(app,upload,history)=>{
     const released=await fetch(bridge+'/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:model.name,keep_alive:0,stream:false}),signal:AbortSignal.timeout(600000)});
     if(!released.ok)throw Error('無法釋放聊天模型，請稍後重試');
    }
+   checkStopped();
    const result=await json('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:workflow,client_id:id})});
    if(!result.prompt_id)throw Error('獨立生成引擎 未回傳任務編號');
+   if(stopped.has(id)){await stopEngine(result.prompt_id);checkStopped();}
    db.prepare("UPDATE video_jobs SET prompt_id=?,status='queued' WHERE id=?").run(result.prompt_id,id);
    const content=mode==='music'?('生成音樂（'+(musicModel==='heartmula'?'HeartMuLa':'MiniMax Music 3')+'）：'+prompt+'\n最長時間：'+duration+' 秒\n歌詞：\n'+(lyrics||'（留白）')):(mode==='image-edit'?'圖片編輯：':mode==='text-image'?'文字生成圖片：':mode==='text-video'?'文字生成影片：':'圖片生成影片：')+prompt;
    const sourceMessage=db.prepare('INSERT INTO messages(conversation,role,content,context,filename,mime,attachment) VALUES(?,?,?,?,?,?,?)').run(locked,'user',content,JSON.stringify({role:'user',content}),req.file?.originalname||null,req.file?.mimetype||null,req.file?.buffer||null);
@@ -241,8 +247,40 @@ module.exports=(app,upload,history)=>{
    db.prepare('UPDATE video_jobs SET source_message_id=? WHERE id=?').run(Number(sourceMessage.lastInsertRowid),id);
    db.prepare("UPDATE conversations SET updated=?,title=CASE WHEN title='新對話' THEN ? ELSE title END WHERE id=?").run(Date.now(),prompt.slice(0,40),locked);
    res.status(202).json({id});
-  }catch(e){if(id)db.prepare("UPDATE video_jobs SET status='error',error=? WHERE id=?").run(e.message,id);res.status(500).json({error:e.message});}
-  finally{if(locked){history.release(locked);submitting=false;}}
+  }catch(e){const message=stopped.has(id)?STOPPED:e.message;if(id)db.prepare("UPDATE video_jobs SET status='error',error=? WHERE id=?").run(message,id);res.status(500).json({error:message});}
+  finally{stopped.delete(id);if(locked){history.release(locked);submitting=false;}}
+ });
+ const ownedJob=(id,user)=>db.prepare('SELECT j.* FROM video_jobs j JOIN conversations c ON c.id=j.conversation WHERE j.id=? AND c.owner=?').get(id,user);
+ const stopEngine=async promptId=>(await json('/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:promptId})})).result;
+ app.post('/api/video-jobs/:id/cancel',async(req,res)=>{
+  const job=ownedJob(req.params.id,req.user.id);
+  if(!job)return res.status(404).json({error:'找不到這項作品'});
+  if(!isActive(job.id))return res.status(409).json({error:'這項作品已經結束，不需要停止'});
+  if(!job.prompt_id)stopped.add(job.id);
+  else try{
+   if(await stopEngine(job.prompt_id)==='done')return res.status(409).json({error:'作品剛好完成了，沒有停止'});
+  }catch(e){
+   // A refused connection means the engine is not running, so nothing is left to stop.
+   if(!(e instanceof TypeError))return res.status(502).json({error:'無法停止生成：'+e.message});
+  }
+  db.prepare("UPDATE video_jobs SET status='error',error=? WHERE id=? AND status<>'done'").run(STOPPED,job.id);
+  res.json({ok:true});
+ });
+ app.delete('/api/video-jobs/:id',(req,res)=>{
+  const job=ownedJob(req.params.id,req.user.id);
+  if(!job)return res.status(404).json({error:'找不到這項作品，可能已經刪除'});
+  if(isActive(job.id))return res.status(409).json({error:'作品仍在生成，請先停止再刪除'});
+  const recipe=db.prepare('SELECT references_json FROM generation_recipes WHERE job_id=?').get(job.id);
+  const messages=[job.message_id,job.source_message_id,...JSON.parse(recipe?.references_json||'[]').map(r=>r.id)].filter(Boolean);
+  const removeFiles=retention.collect(job);
+  db.exec('BEGIN');try{
+   for(const message of messages)db.prepare('DELETE FROM messages WHERE id=? AND conversation=?').run(message,job.conversation);
+   db.prepare('DELETE FROM video_jobs WHERE id=?').run(job.id);
+   db.prepare("INSERT OR REPLACE INTO settings VALUES('retention_compact_pending','1')").run();
+   db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');return res.status(500).json({error:'刪除失敗：'+e.message});}
+  removeFiles();
+  res.json({ok:true});
  });
  app.get(['/api/videos/:id','/api/audio/:id'],(req,res)=>{
   const row=db.prepare("SELECT mime,attachment FROM messages WHERE id=? AND mime IN ('video/mp4','video/webm','audio/mpeg','audio/wav','audio/flac','audio/ogg')").get(req.params.id);if(!row)return res.sendStatus(404);

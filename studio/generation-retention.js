@@ -22,6 +22,32 @@ module.exports=function(db,history){
  AND conversation IN (SELECT c.id FROM conversations c JOIN users u ON u.id=c.owner WHERE u.admin=0)`).run(Date.now()+DAY);
  function completed(id){db.prepare(`UPDATE video_jobs SET expires_at=COALESCE(finished,?)+? WHERE id=? AND conversation IN
  (SELECT c.id FROM conversations c JOIN users u ON u.id=c.owner WHERE u.admin=0)`).run(Date.now(),DAY,id);}
+ // Only deletes a file this job produced, unchanged since, and that no other job points to.
+ function removeTracked(file){
+  if(db.prepare('SELECT job_id FROM generation_output_files WHERE location=? AND job_id<>?').get(file.location,file.job_id))return false;
+  try{
+   const base=fs.realpathSync(root);
+   if(!inside(base,file.location)||fs.realpathSync(file.location)!==file.location||hash(fs.readFileSync(file.location))!==file.digest)return false;
+   fs.unlinkSync(file.location);
+  }catch(e){if(e.code!=='ENOENT'){console.warn('Retention: output cleanup deferred',e.message);return false;}}
+  return true;
+ }
+ // Files belonging to one work: the tracked output, plus whatever the engine named after the job
+ // (the 480p original of an upscaled video, its record and log, and the uploaded reference image).
+ // Collected before the database rows go, removed by calling the returned function.
+ function collect(job){
+  const tracked=db.prepare('SELECT * FROM generation_output_files WHERE job_id=?').all(job.id);
+  const named=[],engineRoot=path.dirname(path.resolve(root));
+  if(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(job.prompt_id||'')){
+   for(const folder of [path.resolve(root),path.join(engineRoot,'jobs')])try{for(const name of fs.readdirSync(folder))if(name.startsWith(job.prompt_id+'.'))named.push(path.join(folder,name));}catch{}
+   try{const image=JSON.parse(fs.readFileSync(path.join(engineRoot,'jobs',job.prompt_id+'.json'),'utf8')).image;if(image&&path.basename(image)===image)named.push(path.join(engineRoot,'input',image));}catch{}
+  }
+  return ()=>{
+   for(const file of tracked)removeTracked(file);
+   for(const file of named)try{fs.unlinkSync(file);}catch(e){if(e.code!=='ENOENT')console.warn('Retention: file not removed',e.message);}
+   db.prepare('DELETE FROM generation_output_files WHERE job_id=?').run(job.id);
+  };
+ }
  function sweep(now=Date.now()){
   if(history.isBusy?.()||db.prepare("SELECT id FROM video_jobs WHERE status IN ('submitting','queued','running') LIMIT 1").get())return 0;
   const jobs=db.prepare(`SELECT j.* FROM video_jobs j JOIN conversations c ON c.id=j.conversation JOIN users u ON u.id=c.owner
@@ -36,12 +62,7 @@ module.exports=function(db,history){
   const expiredFiles=db.prepare(`SELECT f.* FROM generation_output_files f JOIN video_jobs j ON j.id=f.job_id
  JOIN conversations c ON c.id=j.conversation JOIN users u ON u.id=c.owner WHERE j.expired_at IS NOT NULL AND u.admin=0`).all();
   for(const file of expiredFiles){
-   if(db.prepare('SELECT job_id FROM generation_output_files WHERE location=? AND job_id<>?').get(file.location,file.job_id))continue;
-   try{
-    const base=fs.realpathSync(root);
-    if(!inside(base,file.location)||fs.realpathSync(file.location)!==file.location||hash(fs.readFileSync(file.location))!==file.digest)continue;
-    fs.unlinkSync(file.location);
-   }catch(e){if(e.code!=='ENOENT'){console.warn('Retention: output cleanup deferred',e.message);continue;}}
+   if(!removeTracked(file))continue;
    db.prepare('DELETE FROM generation_output_files WHERE job_id=? AND location=?').run(file.job_id,file.location);
   }
   if(db.prepare("SELECT value FROM settings WHERE key='retention_compact_pending'").get()){
@@ -52,5 +73,5 @@ module.exports=function(db,history){
  }
  function safeSweep(){try{sweep();}catch(e){console.error('Retention cleanup failed',e.message);}}
  const timer=setInterval(safeSweep,3600000);timer.unref();const initial=setTimeout(safeSweep,60000);initial.unref();
- return {capture,completed,sweep,stop(){clearInterval(timer);clearTimeout(initial);}};
+ return {capture,completed,collect,sweep,stop(){clearInterval(timer);clearTimeout(initial);}};
 };

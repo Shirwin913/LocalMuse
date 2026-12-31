@@ -127,6 +127,7 @@ body.lm-shell .input-area button[type=submit]:disabled{opacity:.5}
 .lm-intent .lm-icon{color:var(--lm-accent)}
 .lm-intent-note{color:var(--lm-muted);font-size:13px}
 .lm-intent[hidden]{display:none}
+.lm-busy{margin-block:0 8px;border-style:solid;border-color:transparent;background:var(--lm-warn-bg);color:var(--lm-warn)}
 .lm-chat-foot{margin:4px 0 14px;text-align:center;font-size:12px;color:var(--lm-muted)}
 body.lm-shell .quick-start{color:var(--lm-text)}
 body.lm-shell .quick-start button,body.lm-shell .quick-start-card{background:var(--lm-surface)!important;border:1px solid var(--lm-line)!important;color:var(--lm-text)!important;border-radius:14px!important}

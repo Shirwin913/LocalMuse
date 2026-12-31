@@ -205,7 +205,9 @@ async function refreshConversations() {
     });
     const remove=document.createElement('button'); remove.type='button'; remove.textContent='×'; remove.setAttribute('aria-label',`刪除 ${c.title}`);
     remove.onclick=()=>runAction(async()=>{
-      if (!await askConfirm(`刪除「${c.title}」及其訊息與附件？此操作無法復原。`)) return;
+      const {total:works}=await api('/api/studio?view=library&conversation='+encodeURIComponent(c.id));
+      const warning=works?`\n\n注意：裡面有 ${works} 件作品，會一起從作品庫刪除。想留下的請先到作品庫下載。\n\n`:'';
+      if (!await askConfirm(`刪除「${c.title}」及其訊息與附件？${warning}此操作無法復原。`)) return;
       await api(`/api/conversations/${c.id}`,{method:'DELETE'});
       if(c.id===activeId) {const remaining=await api('/api/conversations'); if(remaining.length) await openConversation(remaining[0].id); else await newConversation();}
       await refreshConversations();
@@ -220,7 +222,7 @@ async function openConversation(id) {
   renderGenerationProgress(null);if(activeId!==id){restoredRecipe=null;recipeSeed.value='';recipeInfo.textContent='';editFiles=[];renderEditFiles();musicLyrics.value='';}activeId=id; selectModel(c.model); chat.replaceChildren();
   input.value=''; selectedFile=null; fileInput.value=''; renderFilePreview();
   for(const m of c.messages) {
-    const div=addMessage(m.role,m.content);if(m.role==='assistant'&&!m.mime){attachTransferButton(div,m.content);if(/(?:圖片|影片|音樂|图片|音乐).{0,6}(?:生成完成|已生成|已完成)/.test(m.content)){const note=document.createElement('p');note.className='missing-media-note';note.textContent='這則是文字回覆，沒有附加生成檔案。請使用生成模式送出任務。';div.append(note);}}
+    const div=addMessage(m.role,m.content);if(m.role==='assistant'&&!m.mime){attachTransferButton(div,m.content);if(/(?:圖片|影片|音樂|图片|音乐).{0,6}(?:生成完成|已生成|已完成)/.test(m.content)){const note=document.createElement('p');note.className='missing-media-note';note.textContent='這則是文字回覆，沒有附加生成檔案。要製作作品，請到上方的「創作」。';div.append(note);}}
     if(m.role==='assistant'&&!m.mime?.startsWith('video/'))window.chatSpeech?.attach(div,m.content);
     if(m.mime?.startsWith('audio/'))attachMusicPlayer(div,m.id);
     if(m.mime?.startsWith('video/')) {const video=document.createElement('video');video.src=`/api/videos/${m.id}`;video.controls=true;video.preload='metadata';video.style.cssText='display:block;max-width:100%;max-height:420px;margin-top:12px;border-radius:12px';div.appendChild(video);attachVideoAnalysis(div,m.id);}
@@ -983,7 +985,7 @@ musicModelSelect.onchange=()=>{syncMusicModel();if(restoredRecipe?.mode==='music
    clearInterval(ticker);clock();bar.value=100;label.textContent='生成完成';note.textContent='結果已儲存在對話中。';hideTimer=setTimeout(clear,2200);return;
   }
   if(job.status==='error'){
-   clearInterval(ticker);clearTimeout(hideTimer);hideTimer=null;current=null;strip.hidden=false;elapsed.textContent='';bar.removeAttribute('value');bar.hidden=true;label.textContent='生成失敗';note.textContent=job.error?generationErrorSummary(job.error):'請展開設定查看錯誤後重試。';return;
+   clearInterval(ticker);clearTimeout(hideTimer);hideTimer=null;current=null;strip.hidden=false;elapsed.textContent='';bar.removeAttribute('value');bar.hidden=true;const halted=job.error==='已停止生成';label.textContent=halted?job.error:'生成失敗';note.textContent=halted?'':job.error?generationErrorSummary(job.error):'請到「作品庫」查看後重試。';return;
   }
  };
  // Restore bar after an error when a new job begins.

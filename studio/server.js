@@ -15,6 +15,7 @@ const pdfParse = pdfParseModule.default || pdfParseModule;
 const mammoth = require('mammoth');
 const logReader = require('./log-reader');
 const contextBudget = require('./context-budget');
+const { detectCreationIntent, suggestCreationIntent } = require('./public/intent');
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -124,7 +125,10 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
         if(row)history.db.prepare('UPDATE messages SET context=? WHERE id=?').run(JSON.stringify(previous[i]),row.id);
       }
     }
-    let messages = [{role:'system',content:history.systemPrompt(conversationId)+' 目前是純文字聊天端點，你沒有執行音樂、圖片或影片生成的工具。不能聲稱正在生成、已生成完成、已建立檔案或提供不存在的播放器與連結。使用者要求實際生成音樂時，請說明要切換頁面的「音樂生成」模式，填入風格與歌詞並按「生成音樂」。你可以協助撰寫內容，但過去對話裡的生成成功說法不代表真的執行過。 圖片描述是視覺模型提供的參考資料，可能不完整；如有 OCR 文字，請優先使用它直接回答問題，忽略歷史回覆中與 OCR 矛盾的描述。請根據資料回答，不要聲稱自己直接看到了圖片，不確定的細節請說明。'}, ...previous, {role:'user',content:userText}];
+    // Questions about a file only get the creation advice when they really ask for a new work.
+    const aboutFile = Boolean(req.file) || previous.some(m => /\[附件圖片的視覺描述|\[圖片文字辨識 OCR|我上傳了一個檔案：|（附件是 log 檔：/.test(m.content));
+    const creation = !aboutFile || detectCreationIntent(userText, true) !== 'chat' || Boolean(suggestCreationIntent(userText, true));
+    let messages = [{role:'system',content:history.systemPrompt(conversationId,{creation})+' 目前是純文字聊天端點，你沒有執行音樂、圖片或影片生成的工具。不能聲稱正在生成、已生成完成、已建立檔案或提供不存在的播放器與連結。你可以協助撰寫內容，但過去對話裡的生成成功說法不代表真的執行過。 圖片描述是視覺模型提供的參考資料，可能不完整；如有 OCR 文字，請優先使用它直接回答問題，忽略歷史回覆中與 OCR 矛盾的描述。請根據資料回答，不要聲稱自己直接看到了圖片，不確定的細節請說明。'}, ...previous, {role:'user',content:userText}];
 
     const log = req.file
       ? logReader.isLogFile(req.file.originalname, req.file.buffer) && { file: { name: req.file.originalname, buffer: req.file.buffer }, questions: [userText] }
@@ -220,7 +224,7 @@ app.post('/api/chat', upload.single('file'), async (req, res) => {
 
       return res.status(500).json({
         error: 'llama.cpp 回覆失敗',
-        detail: JSON.stringify(data)
+        detail: typeof data?.error === 'string' ? data.error : '模型沒有正常回覆，請再試一次。'
       });
     }
 

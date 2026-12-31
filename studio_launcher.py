@@ -61,7 +61,7 @@ class Adapter(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     queue={}
                 if queue.get('queue_running') or queue.get('queue_pending'):
-                    return self.reply(503,{'error':'專案生成引擎 正在生成作品，請完成後再使用語言模型。'})
+                    return self.reply(503,{'error':'正在生成作品，顯示卡忙碌中，要等它完成才能聊天。可以到「作品庫」看進度或停止生成。'})
                 messages=body.get('messages') or [{'role':'user','content':body.get('prompt','')}]
                 vision=any(m.get('images') for m in messages)
                 if engine.name!=name or getattr(engine,'vision',False)!=vision or not engine.status()['ready']:

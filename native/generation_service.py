@@ -23,13 +23,45 @@ for f in (DATA/'jobs').glob('*.json'):
         jobs[j['id']]=j
     except (ValueError,KeyError):pass
 
+CANCELLED='已停止生成'
 def save(job): (DATA/'jobs'/(job['id']+'.json')).write_text(json.dumps(job,ensure_ascii=False,indent=2),encoding='utf-8')
+def stop_tree(child):
+    """Stop a worker together with the programs it started (sd-cli, ffmpeg)."""
+    if os.name=='nt':
+        subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
+    try:child.wait(timeout=5)
+    except subprocess.TimeoutExpired:child.kill();child.wait()
+
+def remove_partial_files(ident):
+    """Drop what a cancelled job had written so far; its record and log stay."""
+    leftovers=list((DATA/'output').glob(ident+'*'))+[f for f in (DATA/'jobs').glob(ident+'*') if f.suffix not in ('.json','.log')]
+    for f in leftovers:
+        for _ in range(5):
+            try:f.unlink(missing_ok=True);break
+            except OSError:time.sleep(.2) # The stopped program may still be letting go of the file.
+
+def cancel(ident):
+    """Returns 'cancelled', or 'missing'/'done'/'error' when there was nothing left to stop."""
+    job=jobs.get(ident)
+    if not job:return 'missing'
+    if job['status'] not in ('queued','running'):return job['status']
+    # The flag is set before looking for the worker, and run() registers the worker before
+    # reading the flag, so a job that is just starting is stopped by one side or the other.
+    job['cancelled']=True
+    child=workers.get(ident)
+    if child:stop_tree(child)
+    for _ in range(200):
+        if job['status'] not in ('queued','running'):return 'cancelled' if job.get('error')==CANCELLED else job['status']
+        time.sleep(.1)
+    raise RuntimeError('生成程式沒有停下來，請稍後再試')
+
 def run(job):
     with lock:
         if stopping.is_set():
             job.update(status='error',error='服務已關閉');save(job);return
         job['status']='running';save(job)
         try:
+            if job.get('cancelled'):raise RuntimeError(CANCELLED)
             env={**os.environ,'PYTHONUTF8':'1','HF_HUB_OFFLINE':'1','TRANSFORMERS_OFFLINE':'1','LOCALMUSE_GPU':gpu_backend.backend()}
             with (DATA/'jobs'/(job['id']+'.log')).open('w',encoding='utf-8') as log:
                 minimax=job.get('model')=='minimax-music3'
@@ -37,17 +69,21 @@ def run(job):
                 child=subprocess.Popen([str(python),str(ROOT/worker),str(DATA/'jobs'/(job['id']+'.json'))],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
                 workers[job['id']]=child
                 try:
+                    if job.get('cancelled'):stop_tree(child)
                     child.wait(timeout=7200 if minimax or job.get('model') in ('qwen-image-2.1','minimax-h3') or (job.get('model')=='heartmula-3b' and job.get('duration',10)>60) else 1800 if job['mode'] in ('music','text-video','video') else 600)
                 except subprocess.TimeoutExpired:
                     child.kill();child.wait();raise RuntimeError('生成逾時，請查看任務記錄')
                 finally:workers.pop(job['id'],None)
                 result=child
+            if job.get('cancelled'):raise RuntimeError(CANCELLED)
             if result.returncode!=0:
                 tail=(DATA/'jobs'/(job['id']+'.log')).read_text(encoding='utf-8',errors='replace')[-1800:]
                 raise RuntimeError(tail)
             if not (DATA/'output'/job['output']).is_file():raise RuntimeError('生成程式沒有輸出檔案')
             job['status']='done'
-        except Exception as exc:job.update(status='error',error=str(exc))
+        except Exception as exc:
+            if job.get('cancelled'):remove_partial_files(job['id'])
+            job.update(status='error',error=CANCELLED if job.get('cancelled') else str(exc))
         finally:save(job)
 
 def command(job):
@@ -193,6 +229,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200,{'ok':True})
                 threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
+            if self.path=='/cancel':return self.reply(200,{'result':cancel(str(data.get('id','')))})
             if self.path=='/free':return self.reply(200,{'ok':True})
             if self.path=='/prompt':
                 if any(j['status'] in ('queued','running') for j in jobs.values()):return self.reply(409,{'error':'獨立生成引擎忙碌中'})

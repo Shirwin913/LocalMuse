@@ -117,7 +117,7 @@
   statusPill.href=running?'#/library':'#/settings';
  }
  new MutationObserver(renderStatus).observe($('#status')||document.body,{attributes:true,childList:true,characterData:true,subtree:true});
- function countRunning(data){running=(data.items||[]).filter(i=>['queued','running','submitting'].includes(i.status)).length;renderStatus();}
+ function countRunning(data){const active=(data.items||[]).filter(i=>['queued','running','submitting'].includes(i.status));running=active.length;renderStatus();renderBusy(active[0]);}
  async function pollJobs(){try{countRunning(await (await fetch('/api/studio?view=tasks&page=0')).json());}catch{renderStatus();}}
  (async()=>{
   try{const d=await (await fetch('/api/admin/resources')).json();const g=d.gpu?.devices?.[0];if(g?.name)gpuName=g.name.replace(/^NVIDIA GeForce /,'').replace(/^AMD Radeon /,'Radeon ');}catch{}
@@ -154,6 +154,11 @@
  // In v2 the chat composer only chats; generation lives on the 創作 page.
  const hint=el('div',{class:'lm-intent',role:'status',hidden:true});
  form.after(hint);
+ // Chat and generation share one graphics card, so say so before a message is sent, not after.
+ const busyNote=el('div',{class:'lm-intent lm-busy',role:'status',hidden:true}),busyText=el('span');
+ busyNote.append(busyText,el('a',{class:'lm-button lm-button-soft',href:'#/library',text:'查看進度'}));
+ form.before(busyNote);
+ function renderBusy(item){busyNote.hidden=!item;if(item)busyText.textContent='正在生成'+(kindLabel[kinds[item.mode]]||'作品')+'，顯示卡忙碌中，要等它完成才能聊天。';}
  hint.after(el('p',{class:'lm-chat-foot',text:'Enter 送出，Shift + Enter 換行 · 對話只存在這台電腦'}));
  const kinds={'text-image':'image','image-edit':'image','text-video':'video',video:'video',music:'music'};
  const kindLabel={image:'圖片',video:'影片',music:'音樂'};
@@ -192,7 +197,18 @@
  // Old header, toolbars and the generation drawer are superseded by the v2 shell.
  for(const node of [$('.panel > .header'),$('.top-tools-drawer'),$('.composer-drawer'),$('.mode-bar')])node?.classList.add('lm-legacy-hidden');
 
- window.LM={refreshStatus:pollJobs,el,$,icon,store,go,registerView,applyTheme,loadTheme,saveTheme,ACCENTS,FONT_SIZES,WIDTHS,kindLabel,get view(){return current;}};
+ // Returns true once the job has stopped, false if the user changed their mind.
+ async function stopJob(id,button){
+  if(!await askConfirm('要停止這次生成嗎？\n目前的進度不會保留。'))return false;
+  const label=button.textContent;button.disabled=true;button.textContent='停止中…';
+  try{
+   const response=await fetch('/api/video-jobs/'+encodeURIComponent(id)+'/cancel',{method:'POST'});
+   if(!response.ok)throw Error((await response.json().catch(()=>({}))).error||'無法停止生成');
+   pollJobs();return true;
+  }finally{button.disabled=false;button.textContent=label;}
+ }
+
+ window.LM={refreshStatus:pollJobs,stopJob,el,$,icon,store,go,registerView,applyTheme,loadTheme,saveTheme,ACCENTS,FONT_SIZES,WIDTHS,kindLabel,get view(){return current;}};
  forceChat();
  const boot=()=>{booted=true;show(routeName());};
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else setTimeout(boot,0);
