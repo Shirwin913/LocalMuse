@@ -78,12 +78,13 @@ module.exports = function setup(app) {
     // that advice under every answer, so callers leave it out when the question is about a file.
     systemPrompt(id, { creation = true } = {}) { return '你是 LocalMuse 的本地 AI 助手，回答請清楚、實用。' + (!creation ? '' : 'LocalMuse 本身就能在這台電腦上生成圖片、音樂和短影片，但這些是由介面的生成功能完成，不是由你在對話中產生。當使用者想畫圖、做圖片、做音樂或歌曲、做影片或動畫時：不要推薦外部網站或軟體，也不要說系統做不到；請用一兩句話告訴他，點畫面最上方的「創作」，選「圖片」「影片」或「音樂」，寫下想要的內容後按生成按鈕即可；如果是要修改或參考現有的圖片，請他先在那裡把圖片加為「參考圖」。必要時可以幫他把描述寫得更具體。不要假裝已經生成了檔案。只有使用者想製作這些作品時才提到這項功能。') + (prompts[get(id)?.language] || prompts['zh-TW']); },
     release(id) { busy.delete(id); },
-    save(id, model, text, context, file, reply) {
+    // remembered: what the model sees of its own reply later, when that differs from what is shown.
+    save(id, model, text, context, file, reply, remembered = reply) {
       db.exec('BEGIN');
       try {
         const insert = db.prepare('INSERT INTO messages (conversation,role,content,context,filename,mime,attachment) VALUES (?,?,?,?,?,?,?)');
         insert.run(id,'user',text,JSON.stringify(context),file?.originalname||null,file?.mimetype||null,file?.buffer||null);
-        insert.run(id,'assistant',reply,JSON.stringify({role:'assistant',content:reply}),null,null,null);
+        insert.run(id,'assistant',reply,JSON.stringify({role:'assistant',content:remembered}),null,null,null);
         const c=get(id);
         db.prepare('UPDATE conversations SET title=?,model=?,updated=? WHERE id=?').run(c.title==='新對話'?text.slice(0,40):c.title,model,Date.now(),id);
         db.exec('COMMIT');

@@ -4,12 +4,59 @@ import sys
 # crashes inside the bridge and the page only reports "聊天模型未連線".
 if sys.version_info<(3,12):
     raise SystemExit('LocalMuse 需要 Python 3.12，目前執行的是 Python '+sys.version.split()[0]+'：\n  '+sys.executable+'\n請讓 python 指向已安裝 CUDA PyTorch 的 Python 3.12（例如 anaconda3），或直接用它執行 studio_launcher.py。')
-import argparse, json, os, sys, socket, subprocess, threading, time, urllib.request, webbrowser
+import argparse, http.client, json, os, select, socket, subprocess, threading, time, urllib.parse, urllib.request, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from app import Engine, ROOT, catalog, ENGINE_URL
 
 class Adapter(BaseHTTPRequestHandler):
+    streaming=False
+    def send_line(self, value):
+        """One line of a reply that is sent while the model is still writing it."""
+        if not self.streaming:
+            self.send_response(200)
+            self.send_header('Content-Type','application/x-ndjson; charset=utf-8')
+            self.end_headers()
+            self.streaming=True
+        self.wfile.write(json.dumps(value,ensure_ascii=False).encode()+b'\n')
+    def gone(self):
+        """True once the studio has closed this request, which is how a reply is stopped."""
+        try:
+            return bool(select.select([self.connection],[],[],0)[0]) and not self.connection.recv(1,socket.MSG_PEEK)
+        except OSError:
+            return True
+    def ask_model(self, payload, on_text):
+        """Send one chat request to llama.cpp. Returns None if the studio stopped it: closing
+        the connection makes llama.cpp stop writing."""
+        connection=http.client.HTTPConnection(urllib.parse.urlsplit(ENGINE_URL).netloc,timeout=600)
+        try:
+            connection.request('POST','/v1/chat/completions',json.dumps({**payload,'stream':True,'stream_options':{'include_usage':True}}).encode(),{'Content-Type':'application/json'})
+            # Nothing arrives until the prompt has been read, so watch both sides meanwhile.
+            ready=select.select([connection.sock,self.connection],[],[],600)[0]
+            if not ready:raise TimeoutError('模型太久沒有回應')
+            if self.connection in ready:return None
+            response=connection.getresponse()
+            if response.status!=200:raise RuntimeError('llama.cpp: '+response.read().decode(errors='replace')[:700])
+            text='';reason='stop';usage={}
+            for line in response:
+                if self.gone():return None
+                if not line.startswith(b'data:'):continue
+                line=line[5:].strip()
+                if line==b'[DONE]':break
+                part=json.loads(line)
+                if part.get('error'):raise RuntimeError('llama.cpp: '+json.dumps(part['error'],ensure_ascii=False)[:700])
+                usage=part.get('usage') or usage
+                for choice in part.get('choices',[]):
+                    reason=choice.get('finish_reason') or reason
+                    piece=choice.get('delta',{}).get('content')
+                    if piece:
+                        text+=piece
+                        on_text(piece)
+            else:
+                raise RuntimeError('模型回覆到一半中斷了，請再試一次。')
+            return {'text':text,'reason':reason,'usage':usage}
+        finally:
+            connection.close()
     def reply(self, code, value):
         data=json.dumps(value,ensure_ascii=False).encode()
         self.send_response(code)
@@ -51,6 +98,7 @@ class Adapter(BaseHTTPRequestHandler):
             engine=self.server.engine
             # Serialize load + completion so concurrent users cannot evict an active model.
             with engine.lock:
+                if self.gone():return # Stopped while waiting for its turn.
                 if self.path=='/api/generate' and not body.get('prompt') and body.get('keep_alive')==0:
                     engine.stop()
                     return self.reply(200,{'model':name,'done':True,'response':''})
@@ -78,21 +126,29 @@ class Adapter(BaseHTTPRequestHandler):
                         content=[{'type':'text','text':content}]+[{'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+img}} for img in message['images']]
                     converted.append({'role':message['role'],'content':content})
                 options=body.get('options',{})
-                payload={'messages':converted,'stream':False,'max_tokens':min(2048,max(1,int(options.get('num_predict',1024)))),'temperature':float(options.get('temperature',0.7)), 'chat_template_kwargs': {'enable_thinking': False}}
-                request=urllib.request.Request(ENGINE_URL+'/v1/chat/completions',json.dumps(payload).encode(),{'Content-Type':'application/json'})
+                payload={'messages':converted,'max_tokens':min(2048,max(1,int(options.get('num_predict',1024)))),'temperature':float(options.get('temperature',0.7)), 'chat_template_kwargs': {'enable_thinking': False}}
+                stream=body.get('stream') is True
                 started=time.perf_counter_ns()
                 try:
-                    with urllib.request.urlopen(request,timeout=600) as response:result=json.load(response)
-                except urllib.error.HTTPError as exc:
-                    raise RuntimeError('llama.cpp: '+exc.read().decode(errors='replace')[:700])
-                choice=result['choices'][0];usage=result.get('usage',{})
-                if not choice['message'].get('content'):
+                    answer=None if self.gone() else self.ask_model(payload,(lambda piece:self.send_line({'message':{'role':'assistant','content':piece},'done':False})) if stream else (lambda piece:None))
+                finally:
+                    if body.get('keep_alive') == 0:
+                        engine.stop()
+                if answer is None:return
+                if not answer['text']:
                     raise RuntimeError('模型未產生正式答案，請增加輸出上限或換用其他模型。')
-                if body.get('keep_alive') == 0:
-                    engine.stop()
-                self.reply(200,{'model':name,'message':{'role':'assistant','content':choice['message'].get('content','')},'response':choice['message'].get('content',''),'done':True,'done_reason':choice.get('finish_reason','stop'),'eval_count':usage.get('completion_tokens',0),'prompt_eval_count':usage.get('prompt_tokens',0),'total_duration':time.perf_counter_ns()-started})
+                usage=answer['usage']
+                result={'model':name,'done':True,'done_reason':answer['reason'],'eval_count':usage.get('completion_tokens',0),'prompt_eval_count':usage.get('prompt_tokens',0),'total_duration':time.perf_counter_ns()-started}
+                if stream:self.send_line(result)
+                else:self.reply(200,{**result,'message':{'role':'assistant','content':answer['text']},'response':answer['text']})
+        except ConnectionError as exc:
+            if self.gone():return # The studio stopped the reply; nobody is listening.
+            self.fail(exc)
         except Exception as exc:
-            self.reply(502,{'error':str(exc)})
+            self.fail(exc)
+    def fail(self,exc):
+        if self.streaming:self.send_line({'error':str(exc),'done':True})
+        else:self.reply(502,{'error':str(exc)})
 
 def main():
     parser=argparse.ArgumentParser()

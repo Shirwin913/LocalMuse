@@ -110,6 +110,34 @@ body.lm-shell .message button:hover{border-color:var(--lm-accent)!important;colo
 body.lm-shell .message select{border:1px solid var(--lm-line)!important;border-radius:10px!important;background:var(--lm-surface)!important;color:var(--lm-text)!important;min-height:36px}
 body.lm-shell .message a{color:var(--lm-accent)}
 body.lm-shell .message pre,body.lm-shell .message code{background:color-mix(in srgb,var(--lm-text) 6%,var(--lm-surface))!important;color:var(--lm-text)!important}
+.message-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+body.lm-shell .message-actions button{display:inline-flex;align-items:center;margin:0!important}
+.message.is-thinking{color:var(--lm-muted)!important;animation:lm-pulse 1.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.message.is-thinking{animation:none}}
+.sent-picture{display:block;max-width:100%;max-height:320px;object-fit:contain;margin-top:12px;border-radius:12px}
+/* Formatted replies (markdown.js) */
+.md{white-space:normal;min-width:0}
+.md :where(p,ul,ol,pre,table,blockquote,h3,h4,h5,h6,hr){margin:0;color:inherit}
+.md>*+*,.md li>*+*,.md blockquote>*+*{margin-top:.75em}
+.md p{white-space:pre-wrap}
+.md .md-heading{font-size:1.08em;line-height:1.5;font-weight:700}
+.md h3.md-heading{font-size:1.25em}.md h4.md-heading{font-size:1.15em}
+.md>.md-heading:not(:first-child){margin-top:1.2em}
+.md ul,.md ol{padding-left:1.7em}
+.md li+li{margin-top:.35em}.md li>ul,.md li>ol{margin-top:.35em}.md li:has(>.md-code)+li{margin-top:.9em}
+.md code{padding:.12em .38em;border-radius:6px;font-family:'Cascadia Mono',Consolas,'Noto Sans TC',monospace;font-size:.9em}
+.md-code{border:1px solid var(--lm-line);border-radius:12px;overflow:hidden}
+.md-code-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 6px 4px 14px;border-bottom:1px solid var(--lm-line);font-size:12px;color:var(--lm-muted)}
+.md-code pre{padding:12px 14px;overflow-x:auto;white-space:pre;overflow-wrap:normal;line-height:1.6}
+.md-code pre code{padding:0;background:none!important}
+body.lm-shell .message .md-code-head button{min-height:30px;border-color:transparent!important;background:transparent!important;font-size:12px!important}
+.md-table{overflow-x:auto}
+.md table{border-collapse:collapse;font-size:.95em}
+.md :is(th,td){padding:7px 12px;border:1px solid var(--lm-line);text-align:left;vertical-align:top;overflow-wrap:break-word;white-space:pre-wrap}
+.md td{min-width:5em}.md th{white-space:nowrap}
+.md th{background:var(--lm-raised);font-weight:700}
+.md blockquote{padding-left:14px;border-left:3px solid var(--lm-line-strong);color:var(--lm-muted)}
+.md hr{border:0;border-top:1px solid var(--lm-line)}
 body.lm-shell .chat:has(> .system:only-child)::before,body.lm-shell .chat:has(> .system:only-child)::after{content:none!important}
 body.lm-shell .chat:has(> .system:only-child)>.system{color:var(--lm-text)!important}
 body.lm-shell .file-preview{margin:0 auto!important;width:100%;max-width:var(--lm-chat-width);padding:0 28px;box-sizing:border-box;color:var(--lm-text)}
@@ -123,6 +151,12 @@ body.lm-shell #fileBtn::before{content:'';width:20px;height:20px;background:curr
 body.lm-shell #fileBtn:hover{color:var(--lm-accent)!important;background:var(--lm-accent-soft)!important}
 body.lm-shell .input-area button[type=submit]{min-height:44px!important;padding:0 20px!important;border:0!important;border-radius:12px!important;background:var(--lm-accent)!important;color:var(--lm-on-accent)!important;font-size:15px!important;font-weight:700;flex:none;cursor:pointer}
 body.lm-shell .input-area button[type=submit]:disabled{opacity:.5}
+/* While a reply is being written, 停止 takes the place of 送出. */
+body.lm-shell #stopReply{display:none;min-height:44px;padding:0 20px;border:1px solid var(--lm-line-strong);border-radius:12px;background:var(--lm-surface);color:var(--lm-text);font-size:15px;font-weight:700;flex:none;cursor:pointer}
+body.lm-shell #stopReply:hover{border-color:var(--lm-danger);color:var(--lm-danger)}
+body.lm-shell #stopReply:disabled{opacity:.6;cursor:default}
+body.lm-shell .input-area.is-replying #stopReply{display:block}
+body.lm-shell .input-area.is-replying button[type=submit]{display:none}
 .lm-intent{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:4px auto 0;margin-inline:max(28px,calc((100% - var(--lm-chat-width))/2));padding:8px 12px;border:1px dashed var(--lm-accent);border-radius:12px;background:var(--lm-surface);color:var(--lm-text);font-size:14px}
 .lm-intent .lm-icon{color:var(--lm-accent)}
 .lm-intent-note{color:var(--lm-muted);font-size:13px}

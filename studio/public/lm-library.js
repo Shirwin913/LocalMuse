@@ -90,8 +90,8 @@
   button.closest('.lm-work')?.remove();renderCount();
   if(!state.items.length)load(0);
   dispatchEvent(new CustomEvent('localmuse:work-deleted',{detail:item.id}));
-  // The chat may still be showing the deleted messages; keep whatever is typed there.
-  try{if(activeId===item.conversation&&!busyUI&&!selectedFile){const draft=input.value;await openConversation(activeId);input.value=draft;}}catch{}
+  // The chat may still be showing the deleted messages.
+  try{if(activeId===item.conversation&&!busyUI)await openConversation(activeId);}catch{}
  }
  function card(item){
   const kind=MODE_KIND[item.mode]||'image',title=item.prompt||item.title||'（沒有提示詞）';

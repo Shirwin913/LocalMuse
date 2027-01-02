@@ -172,8 +172,8 @@ clearBtn.textContent = '新增對話';
 clearBtn.hidden = true;
 // Rolled logs end in .0, .1 …; the picker hides extensions that are not listed.
 fileInput.accept = '.pdf,.txt,.docx,.log,.0,.1,.2,.3,.4,.5,.6,.7,.8,.9,image/*';
-async function api(url, options) {
-  const res = await fetch(url, options);
+async function api(url, options) { return readResult(await fetch(url, options)); }
+async function readResult(res) {
   const data = await res.json();
   if(res.status===401)throw new Error('服務無法使用，請重新啟動本機工作台');
   if (!res.ok) throw new Error(data.detail || data.error || '操作失敗');
@@ -187,6 +187,70 @@ function setBusy(value) {
   busyUI=value;
   window.chatCamera?.setBusy(value);
   document.querySelectorAll('.conversation-sidebar button, .toolbar button, .toolbar select, .input-area button, .input-area textarea').forEach(e=>e.disabled=value);
+}
+// Unsent text and files belong to their conversation. Text also survives a page reload.
+const DRAFTS_KEY='chat-drafts-v1',drafts=new Map();
+try{for(const [id,text] of Object.entries(JSON.parse(sessionStorage.getItem(DRAFTS_KEY))||{}))drafts.set(id,{text,file:null});}catch{}
+function keepDraft() {
+  if(activeId){if(input.value.trim()||selectedFile)drafts.set(activeId,{text:input.value,file:selectedFile});else drafts.delete(activeId);}
+  try{sessionStorage.setItem(DRAFTS_KEY,JSON.stringify(Object.fromEntries([...drafts].map(([id,draft])=>[id,draft.text]))));}catch{}
+}
+window.addEventListener('pagehide',keepDraft);
+function fillComposer(text,file) {
+  input.value=text;selectedFile=file;fileInput.value='';renderFilePreview();input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+// A question that was not answered goes back to where it was typed.
+function returnQuestion(conversation,text,file) {
+  if(activeId===conversation)fillComposer(text,file);else drafts.set(conversation,{text,file});
+}
+
+const stopButton=document.createElement('button');stopButton.type='button';stopButton.id='stopReply';stopButton.textContent='停止';stopButton.setAttribute('aria-label','停止回覆');
+form.append(stopButton);
+let replyingIn=null;
+function setReplying(conversation) {
+  replyingIn=conversation;form.classList.toggle('is-replying',Boolean(conversation));stopButton.disabled=!conversation;stopButton.textContent='停止';
+}
+stopButton.onclick=async()=>{
+  const conversation=replyingIn;stopButton.disabled=true;stopButton.textContent='停止中…';
+  // The server may still be receiving the question, so ask until it says the reply is stopping.
+  while(replyingIn&&replyingIn===conversation){
+    try{if((await (await fetch(`/api/conversations/${conversation}/stop`,{method:'POST'})).json()).stopping)return;}catch{}
+    await new Promise(resolve=>setTimeout(resolve,300));
+  }
+};
+const nearEnd=()=>chat.scrollHeight-chat.scrollTop-chat.clientHeight<80;
+// Shows the reply while the model writes it. Resolves to {reply} or {reply, stopped:true}.
+async function streamReply(conversation,payload,bubble) {
+  payload.append('stream','1');setReplying(conversation);
+  let text='',result=null,rest='',timer=null;
+  const paint=()=>{timer=null;const follow=nearEnd();bubble.classList.remove('is-thinking');ChatView.write(bubble,text);if(follow)chat.scrollTop=chat.scrollHeight;};
+  const take=line=>{
+    const event=JSON.parse(line);
+    if(event.text){text+=event.text;timer??=setTimeout(paint,50);}
+    else if(event.error)throw new Error(event.detail||event.error);
+    else if(event.done)result=event;
+  };
+  try {
+    const response=await fetch('/api/chat',{method:'POST',body:payload});
+    if(!(response.headers.get('Content-Type')||'').includes('ndjson'))return await readResult(response);
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    for(;;){const {value,done}=await reader.read();if(done)break;const lines=(rest+value).split('\n');rest=lines.pop();lines.forEach(take);}
+  } catch(error) {
+    if(error instanceof TypeError)throw new Error('和工作台的連線中斷了，回覆沒有完成。請確認 LocalMuse 還在執行，再送出一次。');
+    throw error;
+  } finally {clearTimeout(timer);setReplying(null);}
+  if(!result)throw new Error('回覆沒有完成就中斷了，請再送出一次。');
+  return result;
+}
+// The question appears at once; the saved version replaces it when the reply is complete.
+function showSent(text,file) {
+  for(const note of chat.querySelectorAll(':scope > .message.system'))if(note.textContent==='今天想聊些什麼？')note.remove();
+  const bubble=addMessage('user',text);
+  if(file?.type.startsWith('image/')){
+    const picture=document.createElement('img');picture.className='sent-picture';picture.alt=file.name;picture.src=URL.createObjectURL(file);
+    picture.onload=()=>{URL.revokeObjectURL(picture.src);chat.scrollTop=chat.scrollHeight;};bubble.append(picture);
+  } else if(file){const name=document.createElement('span');name.className='saved-attachment';name.textContent=`📎 ${file.name}`;bubble.append(document.createElement('br'),name);}
+  return bubble;
 }
 async function refreshConversations() {
   const list=await api('/api/conversations');
@@ -210,6 +274,7 @@ async function refreshConversations() {
       if (!await askConfirm(`刪除「${c.title}」及其訊息與附件？${warning}此操作無法復原。`)) return;
       await api(`/api/conversations/${c.id}`,{method:'DELETE'});
       if(c.id===activeId) {const remaining=await api('/api/conversations'); if(remaining.length) await openConversation(remaining[0].id); else await newConversation();}
+      drafts.delete(c.id);
       await refreshConversations();
     });
     row.append(open,rename,remove); nav.append(row);
@@ -219,16 +284,19 @@ async function openConversation(id) {
   window.chatSpeech?.stop();
   if(activeId!==id)window.chatCamera?.reset();
   const c=await api(`/api/conversations/${id}`);
-  renderGenerationProgress(null);if(activeId!==id){restoredRecipe=null;recipeSeed.value='';recipeInfo.textContent='';editFiles=[];renderEditFiles();musicLyrics.value='';}activeId=id; selectModel(c.model); chat.replaceChildren();
-  input.value=''; selectedFile=null; fileInput.value=''; renderFilePreview();
+  const switched=activeId!==id;if(switched)keepDraft();
+  renderGenerationProgress(null);if(switched){restoredRecipe=null;recipeSeed.value='';recipeInfo.textContent='';editFiles=[];renderEditFiles();musicLyrics.value='';}activeId=id; selectModel(c.model); chat.replaceChildren();
+  if(switched){const draft=drafts.get(id);fillComposer(draft?.text||'',draft?.file||null);}
   for(const m of c.messages) {
-    const div=addMessage(m.role,m.content);if(m.role==='assistant'&&!m.mime){attachTransferButton(div,m.content);if(/(?:圖片|影片|音樂|图片|音乐).{0,6}(?:生成完成|已生成|已完成)/.test(m.content)){const note=document.createElement('p');note.className='missing-media-note';note.textContent='這則是文字回覆，沒有附加生成檔案。要製作作品，請到上方的「創作」。';div.append(note);}}
-    if(m.role==='assistant'&&!m.mime?.startsWith('video/'))window.chatSpeech?.attach(div,m.content);
+    const written=m.role==='assistant'&&!m.mime,div=addMessage(m.role,written?'':m.content);let actions=div;if(written){ChatView.write(div,m.content);if(/(?:圖片|影片|音樂|图片|音乐).{0,6}(?:生成完成|已生成|已完成)/.test(m.content)){const note=document.createElement('p');note.className='missing-media-note';note.textContent='這則是文字回覆，沒有附加生成檔案。要製作作品，請到上方的「創作」。';div.append(note);}actions=ChatView.actions(div,m.content);}
+    if(m.role==='assistant'&&!m.mime?.startsWith('video/'))window.chatSpeech?.attach(actions,m.content);
+    if(written)attachTransferButton(actions,m.content);
     if(m.mime?.startsWith('audio/'))attachMusicPlayer(div,m.id);
     if(m.mime?.startsWith('video/')) {const video=document.createElement('video');video.src=`/api/videos/${m.id}`;video.controls=true;video.preload='metadata';video.style.cssText='display:block;max-width:100%;max-height:420px;margin-top:12px;border-radius:12px';div.appendChild(video);attachVideoAnalysis(div,m.id);}
     if(m.mime?.startsWith('image/'))attachGeneratedImage(div,m.id,m.role==='assistant'&&['圖片已生成完成。','圖片編輯已完成。'].includes(m.content));
     if(m.filename) {const a=document.createElement('a'); a.href=`/api/attachments/${m.id}`; a.textContent=`📎 ${m.filename}`; a.className='saved-attachment'; div.append(document.createElement('br'),a);}
   }
+  chat.scrollTop=chat.scrollHeight;
   if(!c.messages.length) addMessage('system','今天想聊些什麼？');
   try { localStorage.setItem('active-conversation',id); } catch {}
   await refreshConversations();
@@ -237,7 +305,7 @@ async function newConversation() {const c=await api('/api/conversations',{method
 async function runAction(action) {
   if(busyUI) return;
   setBusy(true);
-  try {await action();} catch(e) {addMessage('system',e.message);} finally {setBusy(false);if(!document.querySelector('dialog[open]:not(.settings-embedded)') && [document.body,input,form.querySelector('[type=submit]')].includes(document.activeElement))input.focus({preventScroll:true});}
+  try {await action();} catch(e) {addMessage('system',e.message);} finally {setBusy(false);if(!document.querySelector('dialog[open]:not(.settings-embedded)') && [document.body,input,stopButton,form.querySelector('[type=submit]')].includes(document.activeElement))input.focus({preventScroll:true});}
 }
 document.getElementById('newConversation').onclick=()=>runAction(newConversation);
 clearBtn.onclick=()=>runAction(newConversation);
@@ -261,15 +329,29 @@ form.addEventListener('submit', async e=>{
   }
   if(busyUI || (!input.value.trim()&&!selectedFile)) return;
   runAction(async()=>{
-    if(!activeId) await newConversation();
-    const cameraTurn=await window.chatCamera?.prepareTurn({text:input.value.trim(),model:modelSelect.value,hasAttachment:Boolean(selectedFile)});
+    const text=input.value.trim(),file=selectedFile;
+    if(!activeId){await newConversation();fillComposer(text,file);}
+    const conversation=activeId;
+    const cameraTurn=await window.chatCamera?.prepareTurn({text,model:modelSelect.value,hasAttachment:Boolean(file)});
     const payload=new FormData();
-    payload.append('conversationId',activeId); payload.append('model',modelSelect.value); payload.append('text',input.value.trim());
+    payload.append('conversationId',conversation); payload.append('model',modelSelect.value); payload.append('text',text);
     if(cameraTurn){payload.append('file',cameraTurn.file);payload.append('visionModel',cameraTurn.visionModel);}
-    else if(selectedFile) payload.append('file',selectedFile);
-    const loading=addMessage('assistant',cameraTurn?'正在分析這張攝影機照片…':'思考中… 完成後會自動儲存');
-    try {const answer=await api(cameraTurn?'/api/webcam/chat':'/api/chat',{method:'POST',body:payload}); await openConversation(activeId);if(cameraTurn)window.chatCamera?.complete(answer,cameraTurn.version);window.chatSpeech?.auto(answer.reply);}
-    catch(error) {loading.remove(); if(cameraTurn)window.chatCamera?.failed();throw error;}
+    else if(file) payload.append('file',file);
+    const sent=showSent(cameraTurn?'📷 攝影機單張分析\n'+text:text||`請幫我閱讀這份檔案：${file.name}`,file);
+    fillComposer('',null);
+    const bubble=addMessage('assistant',cameraTurn?'正在分析這張攝影機照片…':file?.type.startsWith('image/')?'正在看圖片…':file?'正在讀檔案…':'思考中…');
+    bubble.classList.add('is-thinking');
+    const takeBack=()=>{sent.remove();bubble.remove();returnQuestion(conversation,text,file);};
+    let answer;
+    try {answer=cameraTurn?await api('/api/webcam/chat',{method:'POST',body:payload}):await streamReply(conversation,payload,bubble);}
+    catch(error) {takeBack(); if(cameraTurn)window.chatCamera?.failed();throw error;}
+    if(!answer.reply){takeBack();addMessage('system','已停止，模型還沒開始回覆。你的問題放回輸入框了。');return;}
+    if(activeId===conversation){
+      const place=nearEnd()?null:chat.scrollTop; // Stay put for someone who scrolled up to read.
+      await openConversation(conversation);if(place!==null)chat.scrollTop=place;
+    } else await refreshConversations();
+    if(cameraTurn)window.chatCamera?.complete(answer,cameraTurn.version);
+    if(!answer.stopped)window.chatSpeech?.auto(answer.reply);
   });
 });
 input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit();}});
@@ -492,7 +574,7 @@ async function submitVideo(mode=resolveCreationMode()){
   if(recipeSeed.value!=='')body.append('seed',recipeSeed.value);if(restoredRecipe?.mode===mode)body.append('recipeId',restoredRecipe.jobId);
   if(mode==='music'){body.append('musicModel',musicModelSelect.value);if(musicModelSelect.value==='minimax')body.append('musicProfile',musicFlowSelect.value);const duration=Number(musicDuration.value);if(!Number.isInteger(duration)||duration<5||duration>300)throw Error('音樂時間需為 5–300 秒');if(musicModelSelect.value==='heartmula'&&(duration<10||duration>180))throw Error('HeartMuLa 音樂時間需為 10–180 秒');body.append('lyrics',musicLyrics.value);body.append('duration',duration);body.append('musicEnding',musicEndingSelect.value);}
   videoStatus.textContent='正在送到 獨立生成引擎…';
-  try{await api('/api/video-jobs',{method:'POST',body});await openConversation(activeId);await checkVideoJobs();}catch(e){videoStatus.textContent='送出失敗：'+e.message;throw e;}
+  try{await api('/api/video-jobs',{method:'POST',body});fillComposer('',null);await openConversation(activeId);await checkVideoJobs();}catch(e){videoStatus.textContent='送出失敗：'+e.message;throw e;}
  });
 }
 let checkingVideo=false;const knownVideoStates=new Map();
